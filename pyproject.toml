@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bigstuff"
 version = "0.1.0"
-description = "Blind multi-model review of plans and designs: findings matched across model families, routed to an agent work queue and a ranked attention list"
+description = "Don't sweat the small stuff: several AI model families review your plan, your coding agent fixes what they agree on, and you see only the decisions that need you."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

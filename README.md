@@ -30,19 +30,20 @@ Why a panel: a single model reviewing a plan has blind spots, and models in an o
 
 ## Requirements
 
-- **Python 3.11 or newer** and [uv](https://docs.astral.sh/uv/).
+- **Python 3.11 or newer**, and [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/) to install it.
 - **At least two model families.** Install and sign in to at least two of these agent CLIs: `claude` (Claude Code), `codex` (Codex CLI), `agy` (Antigravity). Or add a family through a vendor endpoint, such as `claude@deepseek` with a DeepSeek API key ([Vendor endpoints](#vendor-endpoints-more-families-through-the-claude-cli)). Each review spends those tools' own quota or credits.
 - **git** is optional. In a git repository, reviews of committed files store pointers instead of copies.
 
 ## Install
 
 ```bash
-git clone https://github.com/smiletastekittens/bigstuff.git
-uv tool install ./bigstuff            # puts bigstuff and bigstuff-mcp on PATH
-bigstuff doctor                       # which runtimes are installed, agy's models, the vendor providers
+uv tool install bigstuff     # or: pipx install bigstuff. Puts bigstuff and bigstuff-mcp on PATH
+bigstuff doctor              # which runtimes are installed, agy's models, the vendor providers
 ```
 
-`uv tool install --editable ./bigstuff` keeps the command tracking the checkout.
+Both give Bigstuff an environment of its own, so its dependencies can't clash with your projects'. `pip install bigstuff` works too, into whichever Python is active.
+
+From a checkout instead: `git clone https://github.com/smiletastekittens/bigstuff.git`, then `uv tool install ./bigstuff`, or `uv tool install --editable ./bigstuff` to keep the command tracking the checkout.
 
 ## Quick start
 
@@ -432,4 +433,4 @@ uv run bigstuff …     # run from the checkout
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/smiletastekittens/bigstuff/blob/main/LICENSE).
