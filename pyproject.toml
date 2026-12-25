@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bigstuff"
+version = "0.1.0"
+description = "Blind multi-model review of plans and designs: findings matched across model families, routed to an agent work queue and a ranked attention list"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Roy Nalven" }]
+keywords = ["plan-review", "design-review", "llm", "multi-model", "ai-agents", "mcp", "claude", "codex", "gemini"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Quality Assurance",
+]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.4",
+    "pydantic>=2.7.0",
+    "rich>=13.7.0",
+    "typer>=0.12.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/smiletastekittens/bigstuff"
+Repository = "https://github.com/smiletastekittens/bigstuff"
+Issues = "https://github.com/smiletastekittens/bigstuff/issues"
+
+[project.scripts]
+bigstuff = "bigstuff.cli:app"
+bigstuff-mcp = "bigstuff.mcp_server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff.lint]
+# Ruff's classic default rules, stated so a newer ruff doesn't change what the check enforces.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bigstuff"]
+
+[tool.hatch.build.targets.sdist]
+# An allowlist: the source package carries only what a user needs to build and test it.
+include = ["src", "tests", "skills", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests", "skills/plan-review-loop/tests"]
+markers = ["real_list_models: run the real AntigravityCliBackend.list_models (against a fake agy)"]
