@@ -57,10 +57,10 @@ packages = ["src/bigstuff"]
 
 [tool.hatch.build.targets.sdist]
 # An allowlist: the source package carries only what a user needs to build and test it.
-include = ["src", "tests", "skills", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
+include = ["src", "tests", "README.md", "LICENSE", "pyproject.toml", "uv.lock"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests", "skills/plan-review-loop/tests"]
+testpaths = ["tests"]
 markers = ["real_list_models: run the real AntigravityCliBackend.list_models (against a fake agy)"]

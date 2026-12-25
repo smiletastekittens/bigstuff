@@ -118,7 +118,7 @@ Bigstuff is one stage in a workflow; it reviews and reports, and leaves the acti
 
 Each run's report feeds the next. An item the agent fails to address two runs in a row goes to you as `stuck`, and a declined item goes to you as `agent_declined`; neither returns to the agent's queue.
 
-For Claude Code, [the plan-review loop skill](#the-plan-review-loop-skill) runs this loop for you.
+Bigstuff doesn't run the loop itself: your coding agent or a separate tool runs the rounds. `--lean` gives the person each round's decisions and nothing else.
 
 ---
 
@@ -421,24 +421,12 @@ extra_args = []
 
 ---
 
-## The plan-review loop skill
-
-[`skills/plan-review-loop/`](skills/plan-review-loop/) is a Claude Code skill that runs [the plan-review loop](#the-plan-review-loop) for you: it reviews the plan, revises it for the work queue (or declines items with a reason), brings you the attention list, writes your answers into the plan's `## Decisions` section, and verifies the revision in the next round. It stops when nothing serious is left and nothing awaits you, when two rounds leave the same items open, when a round changes nothing, at a round cap (3 by default), or when you say stop. It is separate from the Python package and drives the `bigstuff` CLI. To install it, link it into your user skills:
-
-```bash
-ln -s "$PWD/skills/plan-review-loop" ~/.claude/skills/plan-review-loop
-```
-
-Then, in Claude Code: `/plan-review-loop docs/plans/my-plan.md notes.md`. Each round runs a full panel, so it says which reviewers will run and asks before the first one. Add `lean` to see only the decisions that need you each round; the agent keeps what it handled in a file for when you ask.
-
----
-
 ## Development
 
 ```bash
 uv sync
 uv run pytest -q
-uv run ruff check src tests skills
+uv run ruff check src tests
 uv run bigstuff …     # run from the checkout
 ```
 
