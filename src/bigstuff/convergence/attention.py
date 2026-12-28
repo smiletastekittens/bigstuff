@@ -34,6 +34,7 @@ REASON_ORDER = (
     "agent_declined",
     "deviation",
     "unverifiable",
+    "overruled",
     "unsettled",
     "single",
     "high_stakes",
@@ -41,8 +42,9 @@ REASON_ORDER = (
 )
 _REASON_RANK = {r: n for n, r in enumerate(REASON_ORDER)}
 _GLANCE = {"high_stakes", "uncovered"}
-# Not defects: they never move the verdict.
-_NOT_DEFECTS = {"high_stakes", "uncovered"}
+# Not defects: they never move the verdict. An overruled finding is the losing side of a panel
+# decision, shown so the person can check it; the panel's decision stands.
+_NOT_DEFECTS = {"high_stakes", "uncovered", "overruled"}
 
 _SETTLE_FALLBACK = {
     "stuck": "The agent couldn't fix it in two runs: look at the item and the last fix attempt.",
@@ -51,6 +53,7 @@ _SETTLE_FALLBACK = {
     "agent_declined": "Read the agent's reason beside the panel's evidence, and decide.",
     "deviation": "Decide whether the departure from the plan was intended; if it was, update the plan.",
     "unverifiable": "Someone who knows the system outside this repository (production, other services) can confirm it.",
+    "overruled": "Most families dispute this: read its evidence beside theirs. On a topic where the raiser is the stronger reviewer, the majority may be wrong.",
     "unsettled": "Check the anchor: only one family vouched for this.",
     "single": "Only one family raised this and no other endorsed it: check its evidence and anchor.",
     "high_stakes": "Glance at the change in these paths.",
@@ -165,6 +168,35 @@ def severity_split(f: Mapping[str, Any], author_family: str = "") -> bool:
     return any(v in HIGH for v in views) and any(v in LOW for v in views)
 
 
+def contested_severity(f: Mapping[str, Any]) -> str:
+    """The severity routing and ranking use. Once another family disputed a finding or couldn't
+    verify it, the panel's severity vote can't hide it: the higher of the effective severity and
+    the raisers' own (`stated_severity`). Undoubted findings keep the panel's severity."""
+    sev = str(f.get("severity") or "")
+    sup = f.get("support") or {}
+    if not (sup.get("disputed_by") or sup.get("cannot_verify")):
+        return sev
+    stated = str(f.get("stated_severity") or sev)
+    return max(sev, stated, key=lambda v: SEVERITY_RANK.get(v, -1))
+
+
+def _overruled_settle(f: Mapping[str, Any]) -> str:
+    sup = f.get("support") or {}
+    raisers = list(sup.get("raised_by") or [])
+    disputers = list(sup.get("disputed_by") or [])
+    stated = f.get("stated_severity") or f.get("severity") or "finding"
+    who = "the raisers are" if len(raisers) > 1 else "the raiser is"
+    return (
+        f"{_and(disputers) or 'Most families'} dispute what {_and(raisers) or 'one family'} raised as a {stated}. "
+        f"Read its evidence beside theirs: on a topic where {who} the stronger reviewer, the majority may be wrong."
+    )
+
+
+def _and(names: Sequence[str]) -> str:
+    names = list(names)
+    return names[0] if len(names) == 1 else (", ".join(names[:-1]) + " and " + names[-1] if names else "")
+
+
 def _unanimous(f: Mapping[str, Any], families: Sequence[str], author_family: str) -> bool:
     sup = f.get("support") or {}
     peers = set(families) - set(sup.get("raised_by") or []) - ({author_family} if author_family else set())
@@ -174,6 +206,9 @@ def _unanimous(f: Mapping[str, Any], families: Sequence[str], author_family: str
 def route_finding(f: Mapping[str, Any], *, families: Sequence[str], author_family: str) -> tuple[str, str]:
     """(destination, reason) for one finding cluster; the first matching row decides.
 
+    A dismissed blocker/major goes to the human as `overruled` (not blocking, not a defect), so a
+    family that knows the topic can't be silently outvoted by families that don't.
+
     Two families (reduced mode): strict corroboration is off, so only converged findings are
     settled; a corroborated finding goes to the human as `unsettled` at any severity. A
     blocker/major that one family raised and no other endorsed goes to the human as `single`.
@@ -182,10 +217,13 @@ def route_finding(f: Mapping[str, Any], *, families: Sequence[str], author_famil
     to the agent: they agree it's real and the agent fixes it either way. The work entry notes
     the split."""
     sup = f.get("support") or {}
-    high = f.get("severity") in HIGH
+    # After a dispute or a can't-verify, the raisers' severity counts (see contested_severity).
+    high = contested_severity(f) in HIGH
     tier = f.get("tier")
-    if tier in ("dismissed", "withdrawn"):
+    if tier == "withdrawn":
         return "archive", ""
+    if tier == "dismissed":  # the majority won: a serious finding is still shown, as the losing side
+        return ("attention", "overruled") if high else ("archive", "")
     if sup.get("cannot_verify"):
         return ("attention", "unverifiable") if high else ("archive", "")
     if tier == "disputed" or sup.get("disputed_by"):
@@ -302,11 +340,19 @@ def _views(pairs: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
 
 
 def _finding_views(f: Mapping[str, Any], disputes: Mapping[str, Mapping[str, Any]]) -> list[dict[str, str]]:
-    """Each family's own words: a raiser's claim, else its stance's argument."""
+    """Each family's own words: a raiser's claim, else its stance's argument (endorsers too).
+
+    The stances come from the finding's `support.stances`; `disputes` (`decisions_needed`) is
+    only for reports written before that field existed."""
     raised = [(m.get("family", ""), m.get("claim", "")) for m in f.get("members") or [] if m.get("status", "active") == "active"]
+    sup = f.get("support") or {}
+    if "stances" in sup:
+        positions = list(sup.get("stances") or [])
+    else:
+        positions = list((disputes.get(f.get("id", "")) or {}).get("positions") or [])
     argued = [
         (p.get("family", ""), f"{p.get('stance', '')}: {p.get('argument', '')}")
-        for p in (disputes.get(f.get("id", "")) or {}).get("positions") or []
+        for p in positions
         if p.get("stance") != "raised" and p.get("argument")
     ]
     return _views([*raised, *argued])
@@ -455,27 +501,35 @@ def project(
             split = _severity_views(f) if severity_split(f, author_family) else None
             work.append(_work_entry(f["id"], "finding", reason, f, split=split))
         elif dest == "attention":
+            # Blocking follows the panel's severity; rank and display follow the contested one, so
+            # a disputed major the panel voted down shows as a major but doesn't block.
             high = f.get("severity") in HIGH
-            # Unsettled and single inform; but with two families a corroborated high finding has
-            # both families behind it (only independence is missing), so it blocks.
+            severity = contested_severity(f)
+            # Unsettled, single and overruled inform; but with two families a corroborated high
+            # finding has both families behind it (only independence is missing), so it blocks.
             reduced_corroborated = reduced_panel(families) and f.get("tier") == "corroborated"
-            blocking = high and (reason not in ("unsettled", "single") or reduced_corroborated)
+            blocking = high and (reason not in ("unsettled", "single", "overruled") or reduced_corroborated)
             settle = list(f.get("settle_by") or [])
             if reduced_corroborated and not settle:
                 settle = [_SETTLE_REDUCED]
+            if reason == "overruled":  # first, ahead of the disputers' own settle_by
+                settle = [_overruled_settle(f), *settle]
+            extra_f: dict[str, Any] = {"tier": f.get("tier"), "views": _finding_views(f, disputes)}
+            if severity != f.get("severity"):
+                extra_f["panel_severity"] = f.get("severity", "")
             attention.append(
                 _entry(
                     eid=f["id"],
                     kind="finding",
                     reason=reason,
                     blocking=blocking,
-                    severity=f.get("severity", ""),
+                    severity=severity,
                     title=f.get("claim", ""),
                     anchor=f.get("anchor"),
                     positions=_finding_positions(f),
                     settle_by=settle,
                     families=len({p["family"] for p in _finding_positions(f)}),
-                    extra={"tier": f.get("tier"), "views": _finding_views(f, disputes)},
+                    extra=extra_f,
                     label=f.get("label", ""),
                 )
             )

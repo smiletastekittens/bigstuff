@@ -114,6 +114,7 @@ def build_report(
     labels = LabelBook()
     for spec in items_setup.items if items_setup is not None else ():
         spec.label = labels.take(spec.label, spec.text)
+    family_of_seat = {s.slot: s.family for s in seats}
     out_findings: list[dict[str, Any]] = []
     for n, c in enumerate(ordered, start=first_finding_number):
         members = [findings[m] for m in c.members]
@@ -132,6 +133,8 @@ def build_report(
                 if r.target_id in member_ids and r.stance in ("dispute", "cannot_verify") and r.settle_by.strip()
             )
         )
+        raised_by = sorted({f.family for f in active})
+        others = _family_stances(member_ids, stances, family_of_seat)
         anchor = _anchor_json(_anchor_of(members))
         if anchor["scope"] == "section":
             anchor["heading_found"] = section_heading_found(
@@ -151,7 +154,7 @@ def build_report(
                 "evidence": hub.draft.evidence,
                 "proposal": hub.proposal,
                 "support": {
-                    "raised_by": sorted({f.family for f in active}),
+                    "raised_by": raised_by,
                     "independent_families": len({f.family for f in active if f.family in families}),
                     "endorsed_by": list(c.tier.endorsed_by),
                     "disputed_by": list(c.tier.disputed_by),
@@ -160,6 +163,8 @@ def build_report(
                     "single_reason": c.tier.single_reason,
                     "severity_by_family": severity_by_family,
                     "severity_opinions": dict(sorted(c.opinions.items())),
+                    # Each other counted family's stance and its argument.
+                    "stances": [others[k] for k in sorted(others) if k not in raised_by],
                 },
                 "depends_on_intent": any(f.draft.depends_on_intent for f in active),
                 "settle_by": settle_by,
@@ -190,7 +195,6 @@ def build_report(
         for f in sorted(findings.values(), key=lambda f: id_key(f.internal_id))
         if f.status == "withdrawn"
     ]
-    family_of_seat = {s.slot: s.family for s in seats}
     counted_families = set(families)
     out_questions = _questions_json(
         question_clusters, questions, question_stances, counted_families, family_of_seat, family_verdicts,
@@ -313,6 +317,26 @@ def _questions_json(
     return out
 
 
+_STANCE_RANK = {"dispute": 0, "cannot_verify": 1, "endorse": 2}
+_STANCE_VERB = {"dispute": "disputes", "cannot_verify": "can't verify", "endorse": "endorses"}
+
+
+def _family_stances(
+    member_ids: set[str], stances: Sequence[StanceRecord], family_of_seat: Mapping[str, str]
+) -> dict[str, dict[str, Any]]:
+    """Each family's most negative counted stance on a cluster's members, with that stance's
+    evidence. `stances` are the counted ones; the caller drops the raisers' own families."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in stances:
+        fam = family_of_seat.get(r.seat, "")
+        if r.target_id not in member_ids or not fam:
+            continue
+        prev = out.get(fam)
+        if prev is None or _STANCE_RANK[r.stance] < _STANCE_RANK[prev["stance"]]:
+            out[fam] = {"family": fam, "stance": r.stance, "argument": r.evidence}
+    return out
+
+
 def _decision_map(
     out_questions: Sequence[Mapping[str, Any]],
     out_findings: Sequence[Mapping[str, Any]],
@@ -336,14 +360,8 @@ def _decision_map(
         positions: dict[str, dict[str, Any]] = {}
         for fam in f["support"]["raised_by"]:
             positions[fam] = {"family": fam, "stance": "raised", "argument": f["evidence"]}
-        rank = {"dispute": 0, "cannot_verify": 1, "endorse": 2}
-        for r in stances:  # counted stances only
-            fam = family_of_seat.get(r.seat, "")
-            if r.target_id not in member_ids or not fam:
-                continue
-            prev = positions.get(fam)
-            if prev is None or (prev["stance"] != "raised" and rank[r.stance] < rank[prev["stance"]]):
-                positions[fam] = {"family": fam, "stance": r.stance, "argument": r.evidence}
+        for fam, p in _family_stances(member_ids, stances, family_of_seat).items():
+            positions.setdefault(fam, p)
         entries.append(
             {
                 "kind": "finding",
@@ -483,6 +501,8 @@ def _attention_md(report: Mapping[str, Any]) -> list[str]:
         for n, e in enumerate(att["items"], start=1):
             tag = " [BLOCKING]" if e["blocking"] else ""
             sev = f" [{e['severity'].upper()}]" if e["severity"] else ""
+            if e.get("panel_severity"):
+                sev += f" (panel: {e['panel_severity']})"
             lines.append(f"### {n}. {_name(e)}{tag}{sev} {e['title']}")
             lines.append("")
             lines.append(f"- **Why you:** {e['reason'].replace('_', ' ')} ({e['time_cost']}; ranked: {e['rank_why']})")
@@ -494,6 +514,8 @@ def _attention_md(report: Mapping[str, Any]) -> list[str]:
                 lines.append("- **Options:** " + "; ".join(f"`{o}`" for o in e["options"]))
             for p in e["positions"]:
                 lines.append(f"- {p['family']}: {p['position']}")
+            for v in e.get("views") or []:
+                lines.append(f"  - *{v['family']}:* {v['view']}")
             lines.append("- **Settle by:** " + "; ".join(e["settle_by"]))
             lines.append("")
     if att["more"]:
@@ -530,7 +552,12 @@ def render_lean_markdown(report: Mapping[str, Any]) -> str:
         lines += ["Nothing needs you.", ""]
     for e in items:
         holds = " (holds up the plan)" if e.get("blocking") else ""
+        if e.get("panel_severity"):
+            holds += f" (raised as {e['severity']}; the panel says {e['panel_severity']})"
         lines.append(f"- **{_name(e)}**{holds}: {e['title']}")
+        if e.get("reason") == "overruled" and e.get("settle_by"):
+            # Lean output shows no settle text, except this: the item would look like any other.
+            lines.append(f"  - *Overruled:* {e['settle_by'][0]}")
         for v in e.get("views") or []:
             # The title is the first raiser's claim: don't print it twice.
             view = "raised it." if v["view"].strip() == str(e["title"]).strip() else v["view"]
@@ -601,6 +628,11 @@ def render_report_markdown(report: Mapping[str, Any]) -> str:
                 f"- {'; '.join(who)}",
                 f"- **Evidence:** {f['evidence']}",
                 f"- **Proposal:** {f['proposal']}",
+                *(
+                    f"- **{p['family']} {_STANCE_VERB.get(p['stance'], p['stance'])}:** {p['argument']}"
+                    for p in sup.get("stances") or []
+                    if p.get("argument")
+                ),
                 "",
             ]
     if "verify" in report:

@@ -36,6 +36,7 @@ from bigstuff.storage import SessionArchive, generate_session_id
 
 from . import prompts
 from .anchors import AnchorCheck, check_anchor
+from .counting import SEAT_REASONS, current_records, opinion_uncounted_reason, vote_uncounted_reason
 from .attention import AttentionConfig, derive_verdict, project
 from .ballots import (
     BallotShape,
@@ -88,7 +89,6 @@ from .tiers import (
     most_negative_stance,
     most_negative_verdict,
     quorum,
-    severity_counts_for_author_rule,
     synthesize_verdict,
 )
 
@@ -1002,13 +1002,22 @@ class ConvergenceEngine:
     def _current_question_stances(self, st: _Session) -> list[QuestionStanceRecord]:
         return self._current(st, st.question_stances)
 
-    def _counts(self, st: _Session, r: Any, context: str, value: str) -> bool:
+    def _uncounted(self, st: _Session, r: Any, context: str, value: str, *, own_member: bool = False) -> str:
+        """Why a recorded vote doesn't count ("" when it does): see `counting.py`."""
         seat = st.seats[r.seat]
-        return (
-            seat.counted_in(r.round_number)
-            and seat.family in st.families
-            and counts_for_author_rule(context, value, is_author_family=self._is_author_family(seat.family))
+        return vote_uncounted_reason(
+            family=seat.family,
+            uncounted_from=seat.uncounted_from,
+            round_number=r.round_number,
+            panel_families=st.families,
+            author_family=self.author_family,
+            context=context,
+            value=value,
+            own_member=own_member,
         )
+
+    def _counts(self, st: _Session, r: Any, context: str, value: str) -> bool:
+        return not self._uncounted(st, r, context, value)
 
     def _counted_finding_stances(self, st: _Session) -> list[StanceRecord]:
         """The stances the tiers counted, for the report's positions and map."""
@@ -1019,14 +1028,7 @@ class ConvergenceEngine:
 
     @staticmethod
     def _current(st: _Session, records: Sequence[Any]) -> list[Any]:
-        current: dict[tuple[str, str], Any] = {}
-        for r in records:  # in round order
-            key = (r.seat, r.target_id)
-            prev = current.get(key)
-            counted = st.seats[r.seat].counted_in(r.round_number)
-            if prev is None or counted or not st.seats[r.seat].counted_in(prev.round_number):
-                current[key] = r
-        return list(current.values())
+        return current_records(records, lambda seat, rnd: st.seats[seat].counted_in(rnd))
 
     # ------------------------------------------------------------------ matching
     def _is_author_family(self, family: str) -> bool:
@@ -1240,7 +1242,6 @@ class ConvergenceEngine:
 
     def _evaluate_question(self, st: _Session, members: list[str]) -> Cluster:
         recs = [st.questions[m] for m in members]
-        authors = {q.slot for q in recs}
         member_families = frozenset(q.family for q in recs if q.family in st.families)
         votes: dict[str, list[str]] = {}
         ids = set(members)
@@ -1248,11 +1249,8 @@ class ConvergenceEngine:
             if r.target_id not in ids:
                 continue
             seat = st.seats[r.seat]
-            if r.seat in authors and st.questions[r.target_id].slot == r.seat:
-                continue
-            if not seat.counted_in(r.round_number) or seat.family not in st.families:
-                continue
-            if counts_for_author_rule("question", r.is_open, is_author_family=self._is_author_family(seat.family)):
+            why = self._uncounted(st, r, "question", r.is_open, own_member=st.questions[r.target_id].slot == r.seat)
+            if not why:
                 votes.setdefault(seat.family, []).append(r.stance)
         stances = {fam: most_negative_stance(v) or "" for fam, v in votes.items()}
         cluster_edges = {e: b for e, b in st.edges.items() if e <= ids}
@@ -1289,7 +1287,6 @@ class ConvergenceEngine:
     def _evaluate(self, st: _Session, members: list[str]) -> Cluster:
         recs = [st.findings[m] for m in members]
         surviving = [f for f in recs if f.active]
-        authors = {f.slot for f in recs}
         member_families = frozenset(f.family for f in surviving if f.family in st.families)
 
         stance_votes: dict[str, list[str]] = {}
@@ -1297,16 +1294,19 @@ class ConvergenceEngine:
         start = max((f.severity for f in surviving), key=SEVERITY_RANK.__getitem__, default="minor")
         for r in self._latest_stances(st, [f.internal_id for f in surviving]):
             seat = st.seats[r.seat]
-            if r.seat in authors and st.findings[r.target_id].slot == r.seat:
-                continue  # a seat's stance on its own member
-            if not seat.counted_in(r.round_number) or seat.family not in st.families:
-                continue
-            is_author = self._is_author_family(seat.family)
-            if counts_for_author_rule("finding", r.stance, is_author_family=is_author):
+            why = self._uncounted(st, r, "finding", r.stance, own_member=st.findings[r.target_id].slot == r.seat)
+            if why in SEAT_REASONS:
+                continue  # nothing of this vote counts, its severity opinion included
+            if not why:
                 stance_votes.setdefault(seat.family, []).append(r.stance)
-            if r.severity_opinion and seat.family not in member_families:
-                if severity_counts_for_author_rule(r.severity_opinion, start, is_author_family=is_author):
-                    opinions_by_family.setdefault(seat.family, []).append(r.severity_opinion)
+            if r.severity_opinion and not opinion_uncounted_reason(
+                family=seat.family,
+                opinion=r.severity_opinion,
+                stated=start,
+                raiser_families=member_families,
+                author_family=self.author_family,
+            ):
+                opinions_by_family.setdefault(seat.family, []).append(r.severity_opinion)
         stances = {fam: most_negative_stance(v) or "" for fam, v in stance_votes.items()}
         opinions = {
             fam: op for fam, v in opinions_by_family.items() if (op := family_severity_opinion(v))
@@ -1369,7 +1369,15 @@ class ConvergenceEngine:
                     continue
                 r = max(earlier)
                 verdict = seat.verdicts[r]
-            if not counts_for_author_rule("verdict", verdict, is_author_family=self._is_author_family(seat.family)):
+            if vote_uncounted_reason(
+                family=seat.family,
+                uncounted_from=seat.uncounted_from,
+                round_number=r,
+                panel_families=st.families,
+                author_family=self.author_family,
+                context="verdict",
+                value=verdict,
+            ):
                 continue
             votes.setdefault(seat.family, []).append(verdict)
         return {fam: most_negative_verdict(v) or "" for fam, v in votes.items()}

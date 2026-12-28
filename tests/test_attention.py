@@ -23,6 +23,7 @@ from bigstuff.convergence.attention import (
 )
 from bigstuff.convergence.items import ItemsError, build_items_setup, parse_declined, verify_items
 from bigstuff.convergence.matching import section_heading_found
+from bigstuff.convergence.report import render_lean_markdown
 
 __all__ = ["workspace"]  # the shared fixture
 
@@ -52,7 +53,10 @@ def _route(f: dict, author: str = "") -> tuple[str, str]:
 
 # ---------------------------------------------------------------- the routing table
 def test_routing_rows_in_order() -> None:
-    assert _route(_f("dismissed")) == ("archive", "")
+    assert _route(_f("withdrawn")) == ("archive", "")
+    overruled = dict(endorsed_by=[], disputed_by=["anthropic", "openai"])
+    assert _route(_f("dismissed", **overruled)) == ("attention", "overruled")
+    assert _route(_f("dismissed", severity="minor", **overruled)) == ("archive", "")
     assert _route(_f(cannot_verify=["openai"])) == ("attention", "unverifiable")
     assert _route(_f(severity="minor", cannot_verify=["openai"])) == ("archive", "")
     # A converged finding with a dispute goes to the human, not the agent (F1 of the review).
@@ -66,6 +70,96 @@ def test_routing_rows_in_order() -> None:
     )
     assert _route(_f("converged", raised_by=["google", "openai"])) == ("work", "converged")
     assert _route(_f()) == ("work", "corroborated")
+
+
+def _overruled(**kw) -> dict:
+    f = _f("dismissed", **{"endorsed_by": [], "disputed_by": ["anthropic", "openai"], **kw})
+    f["stated_severity"] = f["severity"]
+    return f
+
+
+def test_an_overruled_finding_informs_and_its_warning_comes_first() -> None:
+    f = _overruled()
+    f["settle_by"] = ["Run the test: it passes."]  # the disputers' own settle_by
+    rep = project(_report([f]))
+    (item,) = rep["attention"]["items"]
+    assert item["reason"] == "overruled" and not item["blocking"]
+    assert item["settle_by"] == [
+        "anthropic and openai dispute what google raised as a major. Read its evidence beside theirs: "
+        "on a topic where the raiser is the stronger reviewer, the majority may be wrong.",
+        "Run the test: it passes.",
+    ]
+    assert derive_verdict(rep, {"anthropic": "APPROVE"}, 2) == "APPROVE"
+
+
+def test_overruled_text_names_several_raisers() -> None:
+    f = _overruled(raised_by=["google", "openai"], disputed_by=["anthropic", "deepseek", "xai"])
+    (item,) = project(_report([f]))["attention"]["items"]
+    assert item["settle_by"][0].startswith("anthropic, deepseek and xai dispute what google and openai raised")
+    assert "where the raisers are the stronger reviewer" in item["settle_by"][0]
+
+
+def test_a_downgraded_disputed_major_is_shown_as_a_major_but_doesnt_block() -> None:
+    # One family disputes; two families' opinions lower it to minor. The dispute keeps the
+    # raiser's severity for routing, rank and display; blocking follows the panel's.
+    f = _f(severity="minor", endorsed_by=["openai"], disputed_by=["anthropic"])
+    f["stated_severity"] = "major"
+    assert _route(f) == ("attention", "disputed")
+    (item,) = project(_report([f]))["attention"]["items"]
+    assert item["severity"] == "major" and item["panel_severity"] == "minor"
+    assert not item["blocking"]
+    assert item["rank_key"][2] == -3  # ranked as a major
+    lean = render_lean_markdown({**_report([f]), **project(_report([f])), "verdict": "REVISE", "session_id": "s",
+                                 "artifact": {"title": "t"}})
+    assert "(raised as major; the panel says minor)" in lean
+    # The panel's severity vote still counts when no family doubts the finding.
+    undoubted = _f(severity="minor")
+    undoubted["stated_severity"] = "major"
+    assert _route(undoubted) == ("work", "corroborated")
+
+
+def test_an_upgraded_disputed_minor_routes_as_a_major() -> None:
+    f = _f(severity="major", endorsed_by=["openai"], disputed_by=["anthropic"])
+    f["stated_severity"] = "minor"  # the panel raised it
+    assert _route(f) == ("attention", "disputed")
+    (item,) = project(_report([f]))["attention"]["items"]
+    assert item["severity"] == "major" and "panel_severity" not in item and item["blocking"]
+
+
+def test_old_reports_without_stated_severity_or_stances_still_route() -> None:
+    f = _f("disputed", endorsed_by=[], disputed_by=["anthropic"])
+    rep = _report([f], decisions_needed=[
+        {"kind": "finding", "id": "F1", "positions": [
+            {"family": "google", "stance": "raised", "argument": "e"},
+            {"family": "anthropic", "stance": "dispute", "argument": "it is guarded"},
+        ]},
+    ])
+    (item,) = project(rep)["attention"]["items"]
+    assert item["reason"] == "disputed" and item["severity"] == "major"
+    assert {v["family"] for v in item["views"]} == {"anthropic"}
+
+
+def test_views_come_from_support_stances_endorsers_included() -> None:
+    f = _f("corroborated", endorsed_by=["openai"], disputed_by=["anthropic"])
+    f["members"] = [{"family": "google", "claim": "c", "status": "active"}]
+    f["support"]["stances"] = [
+        {"family": "anthropic", "stance": "dispute", "argument": "it is guarded"},
+        {"family": "openai", "stance": "endorse", "argument": "reproduced it"},
+    ]
+    (item,) = project(_report([f]))["attention"]["items"]
+    assert {v["family"]: v["view"] for v in item["views"]} == {
+        "anthropic": "dispute: it is guarded",
+        "google": "c",
+        "openai": "endorse: reproduced it",
+    }
+
+
+def test_two_families_never_overrule() -> None:
+    # Dismissal needs two disputing families, so a two-family panel can't produce `overruled`.
+    from bigstuff.convergence.tiers import TierInput, compute_tier, quorum
+
+    tier = compute_tier(TierInput(member_families=frozenset({"google"}), stances={"openai": "dispute"}, quorum=quorum(2)))
+    assert tier.tier == "disputed"
 
 
 def test_strict_corroboration_needs_every_counted_peer_and_a_checked_anchor() -> None:
@@ -275,13 +369,32 @@ async def test_session_routes(workspace: Path) -> None:
     art = load_files_artifact(["src/a.py"], workspace)
     report = await _engine(workspace, [claude, codex, agy]).run_session(art)
     assert report["rounds_completed"] == 2
-    # Both peers dispute: dismissed, so it goes to the archive.
-    assert report["findings"][0]["route"]["destination"] == "archive"
+    # Both peers dispute: dismissed. A major is still shown, as the losing side, and the panel's
+    # decision stands: it doesn't block, isn't a defect, and the outcome stays consensus.
+    (f,) = report["findings"]
+    assert f["tier"] == "dismissed"
+    assert f["route"] == {"destination": "attention", "reason": "overruled"}
+    (item,) = report["attention"]["all_items"]
+    assert item["reason"] == "overruled" and not item["blocking"]
+    assert item["settle_by"][0].startswith("google and openai dispute what anthropic raised as a major.")
+    assert {v["family"]: v["view"] for v in item["views"]} == {
+        "anthropic": DIV_ZERO,
+        "google": "dispute: checked",
+        "openai": "dispute: checked",
+    }
+    assert report["verdict"] == "APPROVE" and report["outcome"] == "consensus"
+    md = Path(report["report_markdown_path"]).read_text()
+    assert "- **google disputes:** checked" in md and "- **openai disputes:** checked" in md
+    assert "  - *google:* dispute: checked" in md.split("# Detail")[0]  # the attention section
+    lean = render_lean_markdown(report)
+    assert "## Decisions for you (1)" in lean and "(holds up the plan)" not in lean
+    assert "  - *anthropic:* raised it." in lean and "  - *google:* dispute: checked" in lean
+    assert "  - *Overruled:* google and openai dispute what anthropic raised as a major." in lean
 
     report = await _engine(workspace, _panel()).run_session(art)
     routes = {f["claim"]: f["route"] for f in report["findings"]}
     assert routes[DIV_ZERO] == {"destination": "work", "reason": "converged"}
-    assert routes[VALIDATION]["destination"] == "archive"  # dismissed
+    assert routes[VALIDATION] == {"destination": "attention", "reason": "overruled"}  # a dismissed major
     assert routes[NAMING]["destination"] in ("work", "archive")  # a minor never reaches the human
     assert report["work"][0]["claim"] == DIV_ZERO and report["work_remaining"] >= 1
     assert report["verdict"] == "REVISE" and "voted_verdict" in report

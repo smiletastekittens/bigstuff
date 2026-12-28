@@ -119,7 +119,7 @@ Bigstuff is one stage in a workflow; it reviews and reports, and leaves the acti
 
 Each run's report feeds the next. An item the agent fails to address two runs in a row goes to you as `stuck`, and a declined item goes to you as `agent_declined`; neither returns to the agent's queue.
 
-Bigstuff doesn't run the loop itself: your coding agent or a separate tool runs the rounds. `--lean` gives the person each round's decisions and nothing else.
+Bigstuff doesn't run the loop itself: your coding agent or a separate tool runs the rounds. `--lean` gives the person each round's decisions and nothing else. To read one family's whole review: `bigstuff sessions show <id> --family <name>`.
 
 ---
 
@@ -208,7 +208,7 @@ A panel with exactly two known families (say `claude,codex`) runs in reduced mod
 The report leads with what a person should spend time on, and hands everything the families settled to the coding agent.
 
 - **Routing.** Every finding goes to exactly one place; the first matching rule wins:
-  1. Dismissed: the archive.
+  1. Withdrawn: the archive. Dismissed: attention (`overruled`) if blocker/major, else the archive. The majority won, so it informs: it doesn't block or count against the verdict, but a family that knows the topic can't be outvoted out of sight.
   2. Any `cannot_verify`: attention (`unverifiable`) if blocker/major, else the archive.
   3. Any dispute: attention (`disputed`) if blocker/major, else the archive.
   4. Settled (it would pass rule 5 or 6) and kind `deviation`, or flagged `depends_on_intent` by its reviewer: attention (`deviation`, `decision`).
@@ -217,16 +217,18 @@ The report leads with what a person should spend time on, and hands everything t
   7. `single` (one family raised it and no other endorsed it): attention (`single`) if blocker/major, else the archive. It informs; it doesn't block the verdict.
   8. Anything else: attention (`unsettled`) if blocker/major, else the archive.
 
+  Once another family disputes a finding or can't verify it, rules 1 to 3 test the higher of its effective severity and its raisers' (`stated_severity`), so the panel can't hide a doubted finding by voting it down to minor. Such an item is ranked and shown at that severity, with the panel's beside it (`panel_severity`, "major (panel: minor)"), and it blocks only if the panel's severity is blocker/major.
+
   A settled finding whose families split only on severity (one says major, another minor) still goes to the work queue: they agree it's real, and the agent fixes it either way. Its entry carries `severity_split` with each family's rating.
 
   Open design questions go to attention as `decision`. Of `--verify` items, `not_fixed` and `partial` go to the work queue; an item still unaddressed in the next run goes to attention as `stuck`. A revision that any family says did harm (`fix_harm`) goes to attention as `disputed`, blocks at any severity and is carried by the next `--verify`. The author family's harm report counts too, since it speaks against its own work, unless two or more counted families checked the fix and found no harm (`harm_cleared`). Every harm report keeps its reason (`harm_notes`).
-- **The attention list** shows the top `--attention N` items (default 5) and counts the rest. Blocking items come first, then by reason (`stuck`, `decision`, `disputed`, `agent_declined`, `deviation`, `unverifiable`, `unsettled`, `single`, `high_stakes`, `uncovered`), then severity. Each item carries each family's position and its view in a sentence or two (`views`), what would settle it, a rough time cost and a `rank_key` with a one-line explanation. A header, outside the budget, names every blocker and major handed to the agent, so nothing serious is fixed out of sight.
+- **The attention list** shows the top `--attention N` items (default 5) and counts the rest. Blocking items come first, then by reason (`stuck`, `decision`, `disputed`, `agent_declined`, `deviation`, `unverifiable`, `overruled`, `unsettled`, `single`, `high_stakes`, `uncovered`), then severity. Each item carries each family's position and its view in a sentence or two (`views`, from each finding's `support.stances`, endorsers included; the full report gives every family's whole argument), what would settle it, a rough time cost and a `rank_key` with a one-line explanation. A header, outside the budget, names every blocker and major handed to the agent, so nothing serious is fixed out of sight.
 - **High stakes.** Reviewed files under protected globs get a `high_stakes` item, at most 2 shown. The global config lists them in `[stakes] paths = [...]` (for example `"docs/architecture/**"`), and any `bigstuff.toml` always counts; a repository's `bigstuff.toml` may only add `[stakes] paths` (at most 50).
 - **Uncovered.** Artifact files no reviewer could read (binary, or too large to include) become one `uncovered` item.
 - **Labels.** Every finding and question has a `label` as well as its ID: 2–4 hyphenated words such as `skill-duration`, given by the reviewer who raised it (or made from its claim), unique within the report. An item keeps its label, and F and Q numbers never repeat, across every `--verify` run of a loop (`numbering` in the report says where the next run starts). Reports show `skill-duration (F4)`.
-- **`--lean`** prints only the decisions for you, each with every family's view in a sentence or two, and the agent's queue as one count line. The archived `report.md` is always the full report.
+- **`--lean`** prints only the decisions for you, each with every family's view in a sentence or two (an `overruled` item also says who overruled it), and the agent's queue as one count line. The archived `report.md` is always the full report.
 - **Agent pushback.** The coding agent may decline a work item it thinks is wrong: `--verify <report> --declined declined.json` with `[{"id": "F3", "reason": "..."}]` (an item's label works as its `id` too). The item is re-assessed and goes to attention as `agent_declined`, beside the agent's reason; it never returns to the queue.
-- **The verdict** is derived: `REDESIGN` when a quorum of families vote it; `REVISE` when the work queue holds a blocker/major or the attention list a blocking item; `APPROVE_WITH_NITS` when anything else remains; `APPROVE` when both lists are empty. `voted_verdict` keeps the families' vote.
+- **The verdict** is derived: `REDESIGN` when a quorum of families vote it; `REVISE` when the work queue holds a blocker/major or the attention list a blocking item; `APPROVE_WITH_NITS` when anything else remains; `APPROVE` when both lists are empty apart from informational items (`overruled`, `high_stakes`, `uncovered`). `voted_verdict` keeps the families' vote.
 
 ## Follow-up runs: verify and the disagreement map
 
@@ -326,7 +328,26 @@ Every session writes plain UTF-8 Markdown and JSON under `.bigstuff/sessions/<se
 bigstuff sessions list                          # past sessions
 bigstuff sessions show <SESSION_ID>             # a session's final report
 bigstuff sessions show <SESSION_ID> --round 1   # one round's state
+bigstuff sessions show <SESSION_ID> --family google   # one family's whole review (--json too)
 ```
+
+**One family's view.** When you suspect that a family knows a topic better than the others, or worse, `--family` shows everything it said and what became of it. It reads only the session's files, so it works on any finished session, old ones included.
+
+- **Where it stood alone**, at the top:
+  - findings only it raised that no other family endorsed (an `overruled` one is marked);
+  - its dispute or can't-verify on a finding two or more other families backed;
+  - its endorsement of one two or more disputed;
+  - votes that weren't counted, with the reason;
+  - a verdict different from a strict majority of the others;
+  - answers to design questions or `--verify` items that two or more other families answered differently.
+- **The rest:**
+  - its verdict per round, scores and summary;
+  - each finding it raised, with its tier, destination and its own round-2 update;
+  - its stance on every other finding, with its full argument;
+  - its answers to design questions and `--verify` items;
+  - the paths of its raw ballots.
+
+Which votes counted follows the engine's own rules (`counting.py`): a seat's stance on its own finding, an unknown or off-panel family, a round answered by a different model family, and under `--author-model` the author family's votes in its own favour don't count.
 
 ---
 

@@ -9,6 +9,7 @@ from typing import Literal
 from bigstuff.schemas import Severity
 
 from .anchors import AnchorCheck
+from .counting import seat_counts_in
 from .ballots import DesignQuestion, FindingDraft
 
 _ID_RE = re.compile(r"^([A-Z])-(Q?)(\d+)$")
@@ -119,9 +120,7 @@ class SeatState:
 
     def counted_in(self, round_number: int) -> bool:
         """Do this seat's votes cast in `round_number` count?"""
-        if self.family == "unknown":
-            return False
-        return not (self.uncounted_from and round_number >= self.uncounted_from)
+        return seat_counts_in(self.family, self.uncounted_from, round_number)
 
     def latest_verdict(self) -> tuple[int, str] | None:
         if not self.verdicts:

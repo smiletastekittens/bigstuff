@@ -29,6 +29,7 @@ from bigstuff.config import (
 )
 from bigstuff.convergence.attention import AttentionConfig
 from bigstuff.convergence.engine import ConvergenceEngine, PreflightError, SessionAbortedError
+from bigstuff.convergence.family_view import FamilyViewError, build_family_view, render_family_markdown
 from bigstuff.convergence.items import ItemsError, ItemsSetup, build_items_setup, load_declined
 from bigstuff.convergence.report import render_lean_markdown, render_report_markdown
 from bigstuff.mcp_server import (
@@ -494,15 +495,36 @@ def sessions_show_cmd(
         Optional[int],
         typer.Option("--round", "-r", help="Show a round's state (state.json)."),
     ] = None,
+    family: Annotated[
+        Optional[str],
+        typer.Option(
+            "--family",
+            "-f",
+            help="Show one model family's whole review (e.g. google): where it stood alone, its verdict, "
+            "findings, stances and answers, and which of its votes counted.",
+        ),
+    ] = None,
     workspace: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Show a session's de-anonymized report, or one round's state."""
+    """Show a session's de-anonymized report, one round's state, or one family's view."""
     archive = SessionArchive(workspace.expanduser().resolve())
     sdir = archive.sessions_dir / session_id
     if not sdir.is_dir():
         err_console.print(f"[bold red]Not Found:[/bold red] No session '{session_id}' at {sdir}")
         raise typer.Exit(2)
+
+    if family is not None:
+        if round_num is not None:
+            err_console.print("[bold red]Error:[/bold red] --family and --round can't be combined.")
+            raise typer.Exit(2)
+        try:
+            view = build_family_view(sdir, family)
+        except FamilyViewError as exc:
+            err_console.print(f"[bold red]Error:[/bold red] {exc}")
+            raise typer.Exit(2) from None
+        sys.stdout.write(json.dumps(view, indent=2) + "\n" if as_json else render_family_markdown(view) + "\n")
+        return
 
     if round_num is not None:
         target = sdir / f"round_{round_num:02d}" / "state.json"
